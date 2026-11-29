@@ -149,8 +149,9 @@ function DashboardTab({ allGames = [], members = [], onGoTab }) {
     }
   }, [])
 
-  // ── Report CSV Generator ──────────────────────────────────────────────────
+  // ── Report CSV Generator (21-Column Accounting Template) ─────────────────
   const [reportOpen, setReportOpen] = useState(false)
+  const [reportScope, setReportScope] = useState('month') // 'month' | 'slicer' | 'all'
   const nowR = new Date()
   const [reportMonth, setReportMonth] = useState(nowR.getMonth())
   const [reportYear,  setReportYear]  = useState(nowR.getFullYear())
@@ -159,17 +160,44 @@ function DashboardTab({ allGames = [], members = [], onGoTab }) {
   const generateReport = async () => {
     setReportLoading(true)
     try {
-      const start = new Date(reportYear, reportMonth, 1)
-      const end   = new Date(reportYear, reportMonth + 1, 1)
-      const q = query(
-        collection(db, 'payments'),
-        where('paidAt', '>=', Timestamp.fromDate(start)),
-        where('paidAt', '<',  Timestamp.fromDate(end)),
-        orderBy('paidAt', 'asc')
-      )
-      const snap = await getDocs(q)
-      const records = snap.docs.map(d => ({ id: d.id, ...d.data() }))
+      let records = []
+      if (reportScope === 'slicer') {
+        records = [...filteredPayments]
+      } else if (reportScope === 'all') {
+        const snap = await getDocs(query(collection(db, 'payments'), orderBy('paidAt', 'asc')))
+        records = snap.docs.map(d => ({ id: d.id, ...d.data() }))
+      } else {
+        const start = new Date(reportYear, reportMonth, 1)
+        const end   = new Date(reportYear, reportMonth + 1, 1)
+        const q = query(
+          collection(db, 'payments'),
+          where('paidAt', '>=', Timestamp.fromDate(start)),
+          where('paidAt', '<',  Timestamp.fromDate(end)),
+          orderBy('paidAt', 'asc')
+        )
+        const snap = await getDocs(q)
+        records = snap.docs.map(d => ({ id: d.id, ...d.data() }))
+        if (records.length === 0 && payments.length > 0) {
+          records = payments.filter(p => {
+            const dt = p.openAt?.toDate?.() || (p.openAt?.seconds ? new Date(p.openAt.seconds * 1000) : (p.openAt ? new Date(p.openAt) : null)) ||
+                       p.paidAt?.toDate?.() || (p.paidAt?.seconds ? new Date(p.paidAt.seconds * 1000) : (p.paidAt ? new Date(p.paidAt) : null))
+            if (!dt) return false
+            return dt.getFullYear() === reportYear && dt.getMonth() === reportMonth
+          }).sort((a, b) => {
+            const da = a.openAt?.toDate?.() || a.paidAt?.toDate?.() || new Date(0)
+            const db = b.openAt?.toDate?.() || b.paidAt?.toDate?.() || new Date(0)
+            return da - db
+          })
+        }
+      }
 
+      if (records.length === 0) {
+        alert('ไม่พบข้อมูลการชำระเงินในช่วงเวลาที่เลือก')
+        setReportLoading(false)
+        return
+      }
+
+      // Fetch linked order docs for personalDiscount per member
       const orderResults = await Promise.all(records.map(async r => {
         if (!r.orderId) return null
         try {
@@ -180,66 +208,195 @@ function DashboardTab({ allGames = [], members = [], onGoTab }) {
       const orderMap = {}
       orderResults.forEach(o => { if (o) orderMap[o.id] = o.members })
 
+      const DAYS_OF_WEEK = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT']
+      const MONTHS_EN = [
+        'January', 'February', 'March', 'April', 'May', 'June',
+        'July', 'August', 'September', 'October', 'November', 'December'
+      ]
+      const pad2 = n => String(n).padStart(2, '0')
+      const ROOM_MAP = {
+        'Chinese Room': 'CN', 'Ghost Room': 'GH', 'Europe Room': 'EU',
+        'Japanese Room': 'JP', 'Projector Room': 'PJ', 'Projection Room': 'PJ',
+        'Chinese DM': 'CN', 'Europe DM': 'EU', 'Ghost DM': 'GH', 'Japanese DM': 'JP',
+        '5 Floor': '5F', 'Waiting Area 1': 'WA1', 'Waiting Area 2': 'WA2',
+        '404 Bar': '404', 'Yang': 'Yang', 'Thai DM': 'Thai',
+      }
+
+      // ── 21 Columns exactly matching accounting Google Sheet template (Columns A through U) ──
       const h1 = [
-        'DATE','TIME','SERIAL','DM','NPC','ROOM','GAMES','จำนวนผู้เล่น',
-        'มัดจำล่วงหน้า','เก็บหน้าแคชเชียร์','รายได้รวมสุทธิทั้งปาร์ตี้','ค่าอาหาร & เครื่องดื่ม','ค่าเกมแคชเชียร์',
-        'ส่วนลดหน้าแคชเชียร์',
-        'ส่วนลด/โปรฯ/หมายเหตุอื่น ๆ','','','','','','','','',
+        '#', 'DATE', 'TIME', 'DM', 'NPC', 'ROOM', 'GAMES', 'จำนวนผู้เล่น',
+        'มัดจำรอบแรก', 'เก็บหน้าแคชเชียร์', 'ส่วนลดหน้าแคชเชียร์',
+        'ส่วนลด/โปรฯ/หมายเหตุอื่น ๆ', '', '', '', '', '', '', '', '',
+        'รวมเงินได้',
       ]
       const h2 = [
-        '','','','','','','','',
-        '','','','','',
+        '', '', '', '', '', '', '', '',
+        '', '', '',
+        'ส่วนลดเล่นฟรี', 'ชื่อ', 'ส่วนลด',
+        'โปรโมชัน', 'ชื่อโปรโมชัน', 'ส่วนลด',
+        'ส่วนลด Voucher', 'โค้ด Voucher', 'ส่วนลด',
         '',
-        'ส่วนลดเล่นฟรี','ชื่อ','ส่วนลด',
-        'โปรโมชัน','ชื่อโปรโมชัน','ส่วนลด',
-        'ส่วนลด Voucher','โค้ด Voucher','ส่วนลด',
       ]
 
-      const rows = records.map(p => {
-        const dt = p.openAt?.toDate?.() || p.paidAt?.toDate?.() || null
-        const date = dt ? `${String(dt.getDate()).padStart(2,'0')}/${String(dt.getMonth()+1).padStart(2,'0')}/${dt.getFullYear()}` : ''
-        const time = dt ? `${String(dt.getHours()).padStart(2,'0')}:${String(dt.getMinutes()).padStart(2,'0')}` : ''
-        const orderMembers  = orderMap[p.id] || []
-        const freeMembers   = orderMembers.filter(m => (m.personalDiscount || 0) > 0)
-        const freeNames     = freeMembers.map(m => m.name || '').join('; ')
-        const freeTotal     = freeMembers.reduce((s, m) => s + (m.personalDiscount || 0), 0)
-        const promoDisc     = p.discount?.applied || 0
-        const hasPromo      = !!(p.promoName) || promoDisc > 0
-        const totalDiscount = promoDisc + freeTotal
+      const rows = records.map((p, idx) => {
+        const dt = p.openAt?.toDate?.() || (p.openAt?.seconds ? new Date(p.openAt.seconds * 1000) : (p.openAt ? new Date(p.openAt) : null)) ||
+                   p.paidAt?.toDate?.() || (p.paidAt?.seconds ? new Date(p.paidAt.seconds * 1000) : (p.paidAt ? new Date(p.paidAt) : null)) ||
+                   p.playedAt?.toDate?.() || (p.playedAt?.seconds ? new Date(p.playedAt.seconds * 1000) : (p.playedAt ? new Date(p.playedAt) : null))
 
-        const advDeposit    = computePaymentDeposit(p, bookings, allGames)
-        const cashierTot    = Number(p.grandTotal || 0)
-        const realTot       = cashierTot + advDeposit
+        let dayBadge = ''
+        let timeColStr = ''
+
+        let matchedBooking = null
+        if (p.bookingId) {
+          matchedBooking = bookings.find(b => b.id === p.bookingId)
+        }
+        if (!matchedBooking && p.room && dt) {
+          const pDateStr = dt.toISOString().slice(0, 10)
+          matchedBooking = bookings.find(b => b.date === pDateStr && b.room === p.room && b.status !== 'cancelled')
+        }
+
+        if (dt && !isNaN(dt.getTime())) {
+          dayBadge = DAYS_OF_WEEK[dt.getDay()]
+
+          let timeRange = ''
+          if (matchedBooking?.timeSlot) {
+            timeRange = matchedBooking.timeSlot.trim()
+          } else if (matchedBooking?.time && matchedBooking.time.includes('-')) {
+            timeRange = matchedBooking.time.trim()
+          } else {
+            const openDt = p.openAt?.toDate?.() || (p.openAt?.seconds ? new Date(p.openAt.seconds * 1000) : null)
+            const paidDt = p.paidAt?.toDate?.() || (p.paidAt?.seconds ? new Date(p.paidAt.seconds * 1000) : null)
+            if (openDt && paidDt && (paidDt.getTime() - openDt.getTime() >= 30 * 60 * 1000)) {
+              timeRange = `${pad2(openDt.getHours())}:${pad2(openDt.getMinutes())}-${pad2(paidDt.getHours())}:${pad2(paidDt.getMinutes())}`
+            } else if (matchedBooking?.time) {
+              const bt = matchedBooking.time.trim()
+              const [bh, bm] = bt.split(':').map(Number)
+              const endH = (bh + 5) % 24
+              timeRange = `${bt}-${pad2(endH)}:${pad2(bm || 0)}`
+            } else if (openDt) {
+              const sh = openDt.getHours()
+              const sm = openDt.getMinutes()
+              const eh = (sh + 5) % 24
+              timeRange = `${pad2(sh)}:${pad2(sm)}-${pad2(eh)}:${pad2(sm)}`
+            } else if (paidDt) {
+              const eh = paidDt.getHours()
+              const em = paidDt.getMinutes()
+              const sh = (eh - 5 + 24) % 24
+              timeRange = `${pad2(sh)}:${pad2(em)}-${pad2(eh)}:${pad2(em)}`
+            } else {
+              timeRange = '13:00-18:00'
+            }
+          }
+
+          timeColStr = `${dt.getDate()} ${MONTHS_EN[dt.getMonth()]} ${dt.getFullYear()} | ${timeRange}`
+        }
+
+        const cleanDm = (p.dm || '')
+          .replace(/\bdm\s*:?\s*/gi, '')
+          .replace(/[👑♡⭕️🪢]/g, '')
+          .trim()
+
+        const cleanNpc = (p.npc || '')
+          .replace(/\bdm\s*:?\s*/gi, '')
+          .replace(/[👑♡⭕️🪢]/g, '')
+          .replace(/\s*,\s*/g, ' ')
+          .replace(/\s+/g, ' ')
+          .trim()
+
+        const cleanRoom = ROOM_MAP[p.room] || p.room || ''
+
+        const orderMembers = (orderMap[p.id] && orderMap[p.id].length > 0)
+          ? orderMap[p.id]
+          : (Array.isArray(p.memberBills) && p.memberBills.length > 0)
+            ? p.memberBills
+            : (Array.isArray(p.members) ? p.members : [])
+
+        const freeMembers = orderMembers.filter(m => (Number(m.personalDiscount) || 0) > 0)
+        const freeTotal = freeMembers.reduce((s, m) => s + (Number(m.personalDiscount) || 0), 0)
+        const freeNames = freeMembers.map(m => {
+          const n = (m.name || '').trim()
+          return n.split(' ')[0] || n
+        }).filter(Boolean).join(' ')
+
+        let freeType = ''
+        if (freeMembers.length > 0) {
+          const notes = freeMembers.map(m => m.personalDiscountNote || '').filter(Boolean)
+          if (notes.some(n => n.includes('พนักงาน') || n.toLowerCase().includes('staff'))) {
+            freeType = 'พนักงานเล่น'
+          } else if (notes.some(n => n.includes('1 ปี') || n.includes('1ปี'))) {
+            freeType = 'เล่นฟรี 1 ปี'
+          } else if (notes.some(n => n.includes('ครึ่งปี'))) {
+            freeType = 'เล่นฟรีครึ่งปี'
+          } else if (notes.length > 0) {
+            freeType = notes.join(', ')
+          } else {
+            freeType = 'พนักงานเล่น'
+          }
+        }
+
+        const promoDisc = Number(p.discount?.applied || (typeof p.discount === 'number' ? p.discount : 0))
+        let promoCategory = ''
+        let promoName = (p.promoName || '').trim()
+        if (promoDisc > 0 || promoName) {
+          const lower = promoName.toLowerCase()
+          if (lower.includes('เดือน') || lower.includes('30%') || lower.includes('ปี') || lower.includes('ประจำ')) {
+            promoCategory = 'โปรประจำเดือน'
+          } else if (promoName) {
+            promoCategory = 'โปรอื่น ๆ'
+          } else {
+            promoCategory = 'โปรประจำเดือน'
+          }
+          if (!promoName) {
+            promoName = 'โปรโมชัน'
+          }
+        }
+
+        const voucherDisc = Number(p.voucherDiscount || 0)
+        const voucherCode = p.voucherCode || ''
+        const voucherType = p.voucherType || (voucherCode ? 'Voucher' : '')
+
+        const totalDiscount = freeTotal + promoDisc + voucherDisc
+        const advDeposit = computePaymentDeposit(p, bookings, allGames)
+        const cashierTot = Number(p.grandTotal || 0)
+        const realTot = cashierTot + advDeposit
+        const playerCount = (p.members?.length) || 1
 
         return [
-          date, time,
-          p.serial ? `#${p.serial}` : (p.id ? `#${p.id.slice(0, 6)}` : ''),
-          p.dm || '', p.npc || '', p.room || '', p.scriptTitle || '',
-          p.members?.length || 0,
+          idx + 1,
+          dayBadge,
+          timeColStr,
+          cleanDm,
+          cleanNpc,
+          cleanRoom,
+          p.scriptTitle || '',
+          playerCount,
           advDeposit,
           cashierTot,
-          realTot,
-          p.foodTotal || 0,
-          p.gameTotal || 0,
-          totalDiscount || '',
-          freeMembers.length > 0 ? 'มี' : '',
+          totalDiscount,
+          freeType,
           freeNames,
-          freeTotal || '',
-          hasPromo ? 'มี' : '',
-          p.promoName || '',
-          promoDisc || '',
-          '', '', '',
+          freeTotal > 0 ? freeTotal : '',
+          promoCategory,
+          promoName,
+          promoDisc > 0 ? promoDisc : '',
+          voucherType,
+          voucherCode,
+          voucherDisc > 0 ? voucherDisc : '',
+          realTot,
         ]
       })
 
-      const esc = v => `"${String(v).replace(/"/g, '""')}"`
+      const esc = v => `"${String(v ?? '').replace(/"/g, '""')}"`
       const csvRow = arr => arr.map(esc).join(',')
       const csv = '\ufeff' + [h1, h2, ...rows].map(csvRow).join('\r\n')
       const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' })
       const url  = URL.createObjectURL(blob)
       const a    = document.createElement('a')
       a.href = url
-      a.download = `SoFun_PowerBI_Report_${reportYear}_${String(reportMonth + 1).padStart(2, '0')}.csv`
+      const fileSuffix = reportScope === 'month'
+        ? `${reportYear}_${String(reportMonth + 1).padStart(2, '0')}`
+        : reportScope === 'slicer' ? 'Filtered_Slicer' : 'All_Time'
+      a.download = `SoFun_Accounting_Report_${fileSuffix}.csv`
       a.click()
       URL.revokeObjectURL(url)
       setReportOpen(false)
@@ -4085,7 +4242,7 @@ function DashboardTab({ allGames = [], members = [], onGoTab }) {
         </div>
       </div>
 
-      {/* ── REPORT CSV EXPORT MODAL ── */}
+      {/* ── REPORT CSV EXPORT MODAL (21-Column Accounting Template) ── */}
       {reportOpen && (
         <div
           style={{
@@ -4106,7 +4263,7 @@ function DashboardTab({ allGames = [], members = [], onGoTab }) {
               borderRadius: 16,
               padding: '32px 28px',
               width: '100%',
-              maxWidth: 420,
+              maxWidth: 440,
               boxShadow: '0 24px 64px rgba(0,0,0,0.22)',
               border: '1px solid #E2E8F0',
             }}
@@ -4115,10 +4272,10 @@ function DashboardTab({ allGames = [], members = [], onGoTab }) {
               <div>
                 <h3 style={{ margin: 0, fontSize: 18, fontWeight: 900, color: '#0F172A' }}>
                   <i className="fas fa-file-excel" style={{ color: '#10B981', marginRight: 10 }} />
-                  Export Power BI Report
+                  Export Accounting Report
                 </h3>
                 <p style={{ margin: '4px 0 0', fontSize: 12, color: '#64748B' }}>
-                  ดาวน์โหลดไฟล์ CSV 19 คอลัมน์สำหรับ Excel และ Google Sheets
+                  ดาวน์โหลดไฟล์ CSV 21 คอลัมน์ ตามรูปแบบสมุดบัญชีร้าน (ตรงกับ Google Sheets Template)
                 </p>
               </div>
               <button
@@ -4130,38 +4287,97 @@ function DashboardTab({ allGames = [], members = [], onGoTab }) {
               </button>
             </div>
 
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12, marginBottom: 20 }}>
-              <div>
-                <label style={{ display: 'block', fontSize: 11, fontWeight: 700, color: '#64748B', marginBottom: 6, textTransform: 'uppercase' }}>
-                  เดือน
-                </label>
-                <select
-                  value={reportMonth}
-                  onChange={e => setReportMonth(Number(e.target.value))}
-                  style={{ width: '100%', padding: '10px 12px', borderRadius: 8, border: '1px solid #CBD5E1', fontSize: 13, outline: 'none' }}
-                >
-                  {MONTHS_TH.map((m, i) => <option key={i} value={i}>{m}</option>)}
-                </select>
-              </div>
-              <div>
-                <label style={{ display: 'block', fontSize: 11, fontWeight: 700, color: '#64748B', marginBottom: 6, textTransform: 'uppercase' }}>
-                  ปี
-                </label>
-                <select
-                  value={reportYear}
-                  onChange={e => setReportYear(Number(e.target.value))}
-                  style={{ width: '100%', padding: '10px 12px', borderRadius: 8, border: '1px solid #CBD5E1', fontSize: 13, outline: 'none' }}
-                >
-                  {[nowR.getFullYear() - 1, nowR.getFullYear(), nowR.getFullYear() + 1].map(y => (
-                    <option key={y} value={y}>{y}</option>
-                  ))}
-                </select>
-              </div>
+            {/* Scope Selection */}
+            <div style={{ display: 'flex', gap: 6, marginBottom: 16, background: '#F1F5F9', padding: 4, borderRadius: 10 }}>
+              <button
+                type="button"
+                onClick={() => setReportScope('month')}
+                style={{
+                  flex: 1, padding: '8px 10px', borderRadius: 7, border: 'none', fontSize: 12, fontWeight: 700, cursor: 'pointer',
+                  background: reportScope === 'month' ? '#FFFFFF' : 'transparent',
+                  color: reportScope === 'month' ? '#0F172A' : '#64748B',
+                  boxShadow: reportScope === 'month' ? '0 1px 4px rgba(0,0,0,0.08)' : 'none',
+                  transition: 'all 0.15s ease'
+                }}
+              >
+                เลือกรายเดือน
+              </button>
+              <button
+                type="button"
+                onClick={() => setReportScope('slicer')}
+                style={{
+                  flex: 1, padding: '8px 10px', borderRadius: 7, border: 'none', fontSize: 12, fontWeight: 700, cursor: 'pointer',
+                  background: reportScope === 'slicer' ? '#FFFFFF' : 'transparent',
+                  color: reportScope === 'slicer' ? '#0F172A' : '#64748B',
+                  boxShadow: reportScope === 'slicer' ? '0 1px 4px rgba(0,0,0,0.08)' : 'none',
+                  transition: 'all 0.15s ease'
+                }}
+              >
+                ตามตัวกรองบนจอ
+              </button>
+              <button
+                type="button"
+                onClick={() => setReportScope('all')}
+                style={{
+                  flex: 1, padding: '8px 10px', borderRadius: 7, border: 'none', fontSize: 12, fontWeight: 700, cursor: 'pointer',
+                  background: reportScope === 'all' ? '#FFFFFF' : 'transparent',
+                  color: reportScope === 'all' ? '#0F172A' : '#64748B',
+                  boxShadow: reportScope === 'all' ? '0 1px 4px rgba(0,0,0,0.08)' : 'none',
+                  transition: 'all 0.15s ease'
+                }}
+              >
+                ทั้งหมด
+              </button>
             </div>
+
+            {reportScope === 'month' && (
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12, marginBottom: 20 }}>
+                <div>
+                  <label style={{ display: 'block', fontSize: 11, fontWeight: 700, color: '#64748B', marginBottom: 6, textTransform: 'uppercase' }}>
+                    เดือน
+                  </label>
+                  <select
+                    value={reportMonth}
+                    onChange={e => setReportMonth(Number(e.target.value))}
+                    style={{ width: '100%', padding: '10px 12px', borderRadius: 8, border: '1px solid #CBD5E1', fontSize: 13, outline: 'none' }}
+                  >
+                    {MONTHS_TH.map((m, i) => <option key={i} value={i}>{m}</option>)}
+                  </select>
+                </div>
+                <div>
+                  <label style={{ display: 'block', fontSize: 11, fontWeight: 700, color: '#64748B', marginBottom: 6, textTransform: 'uppercase' }}>
+                    ปี
+                  </label>
+                  <select
+                    value={reportYear}
+                    onChange={e => setReportYear(Number(e.target.value))}
+                    style={{ width: '100%', padding: '10px 12px', borderRadius: 8, border: '1px solid #CBD5E1', fontSize: 13, outline: 'none' }}
+                  >
+                    {[nowR.getFullYear() - 1, nowR.getFullYear(), nowR.getFullYear() + 1].map(y => (
+                      <option key={y} value={y}>{y}</option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+            )}
+
+            {reportScope === 'slicer' && (
+              <div style={{ background: '#F8FAFC', borderRadius: 10, padding: '12px 14px', marginBottom: 20, border: '1px solid #E2E8F0', fontSize: 12, color: '#475569', lineHeight: 1.6 }}>
+                <i className="fas fa-filter" style={{ marginRight: 6, color: '#0078D4' }} />
+                จะส่งออกข้อมูลตามช่วงเวลาและห้องที่กรองอยู่บนหน้าจอ ({filteredPayments.length} รายการ)
+              </div>
+            )}
+
+            {reportScope === 'all' && (
+              <div style={{ background: '#F8FAFC', borderRadius: 10, padding: '12px 14px', marginBottom: 20, border: '1px solid #E2E8F0', fontSize: 12, color: '#475569', lineHeight: 1.6 }}>
+                <i className="fas fa-database" style={{ marginRight: 6, color: '#10B981' }} />
+                จะส่งออกประวัติการชำระเงินทั้งหมดในระบบ
+              </div>
+            )}
 
             <div style={{ background: '#F8FAFC', borderRadius: 10, padding: '12px 14px', marginBottom: 20, border: '1px solid #E2E8F0', fontSize: 11.5, color: '#64748B', lineHeight: 1.6 }}>
               <i className="fas fa-info-circle" style={{ marginRight: 6, color: '#0078D4' }} />
-              ข้อมูลครอบคลุมรายได้ค่าเกม, ค่าอาหาร, ส่วนลด, DM, NPC, และจำนวนผู้เล่น พร้อมใช้งานใน Power BI Desktop
+              รูปแบบ 21 คอลัมน์: #, DATE, TIME, DM, NPC, ROOM, GAMES, จำนวนผู้เล่น, มัดจำรอบแรก, เก็บหน้าแคชเชียร์, ส่วนลดหน้าแคชเชียร์, ส่วนลดเล่นฟรี, ชื่อ, ส่วนลด, โปรโมชัน, ชื่อโปรโมชัน, ส่วนลด, ส่วนลด Voucher, โค้ด Voucher, ส่วนลด, รวมเงินได้
             </div>
 
             <button
@@ -4193,7 +4409,14 @@ function DashboardTab({ allGames = [], members = [], onGoTab }) {
               ) : (
                 <>
                   <i className="fas fa-download" />
-                  <span>ดาวน์โหลด {MONTHS_TH[reportMonth]} {reportYear}</span>
+                  <span>
+                    {reportScope === 'month'
+                      ? `ดาวน์โหลด ${MONTHS_TH[reportMonth]} ${reportYear}`
+                      : reportScope === 'slicer'
+                        ? `ดาวน์โหลดตามตัวกรอง (${filteredPayments.length} รายการ)`
+                        : 'ดาวน์โหลดข้อมูลทั้งหมด'
+                    }
+                  </span>
                 </>
               )}
             </button>
