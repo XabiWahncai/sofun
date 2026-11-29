@@ -149,9 +149,11 @@ function DashboardTab({ allGames = [], members = [], onGoTab }) {
     }
   }, [])
 
-  // ── Report CSV Generator (21-Column Accounting Template) ─────────────────
+  // ── Report CSV Generator (Accounting & F&B Templates) ────────────────────
   const [reportOpen, setReportOpen] = useState(false)
   const [reportScope, setReportScope] = useState('month') // 'month' | 'slicer' | 'all'
+  const [reportType, setReportType] = useState('accounting') // 'accounting' | 'fb'
+  const [fbExportMode, setFbExportMode] = useState('summary') // 'summary' | 'detailed'
   const nowR = new Date()
   const [reportMonth, setReportMonth] = useState(nowR.getMonth())
   const [reportYear,  setReportYear]  = useState(nowR.getFullYear())
@@ -197,6 +199,162 @@ function DashboardTab({ allGames = [], members = [], onGoTab }) {
         return
       }
 
+      const DAYS_OF_WEEK = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT']
+      const MONTHS_EN = [
+        'January', 'February', 'March', 'April', 'May', 'June',
+        'July', 'August', 'September', 'October', 'November', 'December'
+      ]
+      const pad2 = n => String(n).padStart(2, '0')
+      const ROOM_MAP = {
+        '1. Under the Sea (Room 1)': 'UN', '2. Classic (Room 2)': 'CN', '3. Japan (Room 3)': 'JP',
+        '4. Cyberpunk (Room 4)': 'PJ', '5. Godfather (Room 5)': 'GH', '6. European (Room 6)': 'EU',
+        '7. Magic Academy (Room 7)': 'MG', 'VIP 1': 'VIP1', 'VIP 2': 'VIP2', 'Lobby': 'LB',
+        'Chinese Room': 'CN', 'Ghost Room': 'GH', 'Europe Room': 'EU',
+        'Japanese Room': 'JP', 'Projector Room': 'PJ', 'Projection Room': 'PJ',
+        'Chinese DM': 'CN', 'Europe DM': 'EU', 'Ghost DM': 'GH', 'Japanese DM': 'JP',
+        '5 Floor': '5F', 'Waiting Area 1': 'WA1', 'Waiting Area 2': 'WA2',
+        '404 Bar': '404', 'Yang': 'Yang', 'Thai DM': 'Thai',
+      }
+
+      const esc = v => `"${String(v ?? '').replace(/"/g, '""')}"`
+      const csvRow = arr => arr.map(esc).join(',')
+      const fileSuffix = reportScope === 'month'
+        ? `${reportYear}_${String(reportMonth + 1).padStart(2, '0')}`
+        : reportScope === 'slicer' ? 'Filtered_Slicer' : 'All_Time'
+
+      // ── TYPE A: F&B REPORT (FOOD & BEVERAGE) ─────────────────────────────
+      if (reportType === 'fb') {
+        if (fbExportMode === 'summary') {
+          // ── F&B Summary by Menu Item ──
+          const map = {}
+          let totalFbRevenue = 0
+          records.forEach(p => {
+            const items = (Array.isArray(p.foodItems) && p.foodItems.length > 0)
+              ? p.foodItems
+              : (Array.isArray(p.memberFoodHistory) ? p.memberFoodHistory : [])
+            items.forEach(f => {
+              const name = (f.name || 'ไม่ระบุเมนู').trim()
+              const q = f.qty || 1
+              const unit = f.totalPrice ?? f.price ?? 0
+              const rev = unit * q
+              if (!map[name]) {
+                map[name] = { name, qty: 0, revenue: 0, unitPrice: unit, orderCount: 0 }
+              }
+              map[name].qty += q
+              map[name].revenue += rev
+              map[name].orderCount += 1
+              totalFbRevenue += rev
+            })
+          })
+
+          const sortedItems = Object.values(map).sort((a, b) => b.revenue - a.revenue)
+          const fbHeaders = [
+            '#',
+            'ชื่อเมนูอาหาร / เครื่องดื่ม',
+            'ราคาต่อหน่วย (บาท)',
+            'จำนวนที่ขายได้ (ชิ้น)',
+            'ยอดขายรวม (บาท)',
+            'สัดส่วนยอด F&B (%)'
+          ]
+          const fbRows = sortedItems.map((item, idx) => {
+            const sharePct = totalFbRevenue > 0 ? ((item.revenue / totalFbRevenue) * 100).toFixed(1) + '%' : '0%'
+            return [
+              idx + 1,
+              item.name,
+              item.unitPrice,
+              item.qty,
+              item.revenue,
+              sharePct,
+            ]
+          })
+
+          // Summary total row
+          const totalQty = sortedItems.reduce((s, it) => s + it.qty, 0)
+          fbRows.push(['', 'รวมยอดจำหน่าย F&B ทั้งสิ้น', '', totalQty, totalFbRevenue, '100%'])
+
+          const csv = '\ufeff' + [fbHeaders, ...fbRows].map(csvRow).join('\r\n')
+          const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' })
+          const url  = URL.createObjectURL(blob)
+          const a    = document.createElement('a')
+          a.href = url
+          a.download = `SoFun_FB_Summary_${fileSuffix}.csv`
+          a.click()
+          URL.revokeObjectURL(url)
+          setReportOpen(false)
+          return
+        } else {
+          // ── F&B Detailed Itemized Transactions ──
+          const detailedRows = []
+          records.forEach(p => {
+            const dt = p.openAt?.toDate?.() || (p.openAt?.seconds ? new Date(p.openAt.seconds * 1000) : (p.openAt ? new Date(p.openAt) : null)) ||
+                       p.paidAt?.toDate?.() || (p.paidAt?.seconds ? new Date(p.paidAt.seconds * 1000) : (p.paidAt ? new Date(p.paidAt) : null))
+            const dayBadge = (dt && !isNaN(dt.getTime())) ? DAYS_OF_WEEK[dt.getDay()] : ''
+            const timeStr = (dt && !isNaN(dt.getTime()))
+              ? `${dt.getDate()} ${MONTHS_EN[dt.getMonth()]} ${dt.getFullYear()} | ${pad2(dt.getHours())}:${pad2(dt.getMinutes())}`
+              : ''
+            const cleanDm = (p.dm || '')
+              .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{2B00}-\u{2BFF}\u{FE00}-\u{FE0F}]/gu, '')
+              .replace(/\bdm\s*:?\s*/gi, '')
+              .trim()
+            const cleanRoom = ROOM_MAP[p.room] || p.room || ''
+
+            const items = (Array.isArray(p.foodItems) && p.foodItems.length > 0)
+              ? p.foodItems
+              : (Array.isArray(p.memberFoodHistory) ? p.memberFoodHistory : [])
+
+            items.forEach(f => {
+              const q = f.qty || 1
+              const unit = f.totalPrice ?? f.price ?? 0
+              const addons = Array.isArray(f.addons) ? f.addons.map(a => a.name || a).join(', ') : ''
+              const orderedByName = f.orderedBy ? (f.orderedBy.name || f.orderedBy) : 'ทั้งโต๊ะ'
+              detailedRows.push([
+                detailedRows.length + 1,
+                dayBadge,
+                timeStr,
+                cleanRoom,
+                p.scriptTitle || 'ปาร์ตี้ทั่วไป',
+                cleanDm,
+                f.name || 'ไม่ระบุเมนู',
+                addons,
+                q,
+                unit,
+                unit * q,
+                orderedByName,
+                f.note || ''
+              ])
+            })
+          })
+
+          const fbDetailHeaders = [
+            '#',
+            'DATE',
+            'TIME',
+            'ROOM',
+            'GAMES',
+            'DM',
+            'ชื่อเมนูอาหาร / เครื่องดื่ม',
+            'ท็อปปิ้ง / Addons',
+            'จำนวน (ชิ้น)',
+            'ราคาต่อหน่วย (บาท)',
+            'ยอดรวม (บาท)',
+            'สั่งโดย',
+            'โน้ต'
+          ]
+
+          const csv = '\ufeff' + [fbDetailHeaders, ...detailedRows].map(csvRow).join('\r\n')
+          const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' })
+          const url  = URL.createObjectURL(blob)
+          const a    = document.createElement('a')
+          a.href = url
+          a.download = `SoFun_FB_Detailed_${fileSuffix}.csv`
+          a.click()
+          URL.revokeObjectURL(url)
+          setReportOpen(false)
+          return
+        }
+      }
+
+      // ── TYPE B: ACCOUNTING REPORT (21 COLUMNS) ───────────────────────────
       // Fetch linked order docs for personalDiscount per member
       const orderResults = await Promise.all(records.map(async r => {
         if (!r.orderId) return null
@@ -207,20 +365,6 @@ function DashboardTab({ allGames = [], members = [], onGoTab }) {
       }))
       const orderMap = {}
       orderResults.forEach(o => { if (o) orderMap[o.id] = o.members })
-
-      const DAYS_OF_WEEK = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT']
-      const MONTHS_EN = [
-        'January', 'February', 'March', 'April', 'May', 'June',
-        'July', 'August', 'September', 'October', 'November', 'December'
-      ]
-      const pad2 = n => String(n).padStart(2, '0')
-      const ROOM_MAP = {
-        'Chinese Room': 'CN', 'Ghost Room': 'GH', 'Europe Room': 'EU',
-        'Japanese Room': 'JP', 'Projector Room': 'PJ', 'Projection Room': 'PJ',
-        'Chinese DM': 'CN', 'Europe DM': 'EU', 'Ghost DM': 'GH', 'Japanese DM': 'JP',
-        '5 Floor': '5F', 'Waiting Area 1': 'WA1', 'Waiting Area 2': 'WA2',
-        '404 Bar': '404', 'Yang': 'Yang', 'Thai DM': 'Thai',
-      }
 
       // ── 21 Columns exactly matching accounting Google Sheet template (Columns A through U) ──
       const h1 = [
@@ -292,13 +436,13 @@ function DashboardTab({ allGames = [], members = [], onGoTab }) {
         }
 
         const cleanDm = (p.dm || '')
+          .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{2B00}-\u{2BFF}\u{FE00}-\u{FE0F}]/gu, '')
           .replace(/\bdm\s*:?\s*/gi, '')
-          .replace(/[👑♡⭕️🪢]/g, '')
           .trim()
 
         const cleanNpc = (p.npc || '')
+          .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{2B00}-\u{2BFF}\u{FE00}-\u{FE0F}]/gu, '')
           .replace(/\bdm\s*:?\s*/gi, '')
-          .replace(/[👑♡⭕️🪢]/g, '')
           .replace(/\s*,\s*/g, ' ')
           .replace(/\s+/g, ' ')
           .trim()
@@ -386,16 +530,11 @@ function DashboardTab({ allGames = [], members = [], onGoTab }) {
         ]
       })
 
-      const esc = v => `"${String(v ?? '').replace(/"/g, '""')}"`
-      const csvRow = arr => arr.map(esc).join(',')
       const csv = '\ufeff' + [h1, h2, ...rows].map(csvRow).join('\r\n')
       const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' })
       const url  = URL.createObjectURL(blob)
       const a    = document.createElement('a')
       a.href = url
-      const fileSuffix = reportScope === 'month'
-        ? `${reportYear}_${String(reportMonth + 1).padStart(2, '0')}`
-        : reportScope === 'slicer' ? 'Filtered_Slicer' : 'All_Time'
       a.download = `SoFun_Accounting_Report_${fileSuffix}.csv`
       a.click()
       URL.revokeObjectURL(url)
@@ -706,14 +845,18 @@ function DashboardTab({ allGames = [], members = [], onGoTab }) {
   const foodMatrix = useMemo(() => {
     const map = {}
     filteredPayments.forEach(p => {
-      p.foodItems?.forEach(f => {
-        const name = f.name || 'ไม่ระบุเมนู'
+      const items = (Array.isArray(p.foodItems) && p.foodItems.length > 0)
+        ? p.foodItems
+        : (Array.isArray(p.memberFoodHistory) ? p.memberFoodHistory : [])
+      items.forEach(f => {
+        const name = (f.name || 'ไม่ระบุเมนู').trim()
+        const unit = f.totalPrice ?? f.price ?? 0
         if (!map[name]) {
-          map[name] = { name, qty: 0, revenue: 0, avgPrice: f.price || 0 }
+          map[name] = { name, qty: 0, revenue: 0, avgPrice: unit }
         }
         const q = f.qty || 1
         map[name].qty += q
-        map[name].revenue += (f.price || 0) * q
+        map[name].revenue += unit * q
       })
     })
     return Object.values(map).sort((a, b) => b.revenue - a.revenue)
@@ -1321,7 +1464,7 @@ function DashboardTab({ allGames = [], members = [], onGoTab }) {
         <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
           <button
             type="button"
-            onClick={() => setReportOpen(true)}
+            onClick={() => { setReportType('accounting'); setReportOpen(true) }}
             style={{
               display: 'inline-flex',
               alignItems: 'center',
@@ -2918,9 +3061,33 @@ function DashboardTab({ allGames = [], members = [], onGoTab }) {
               boxShadow: '0 2px 8px rgba(0,0,0,0.03)',
             }}
           >
-            <div style={{ fontSize: 13.5, fontWeight: 800, color: '#0F172A', marginBottom: 12 }}>
-              <i className="fas fa-list-check" style={{ color: '#0078D4', marginRight: 6 }} />
-              ตารางยอดจำหน่ายสินค้าทั้งหมด
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12, flexWrap: 'wrap', gap: 8 }}>
+              <div style={{ fontSize: 13.5, fontWeight: 800, color: '#0F172A' }}>
+                <i className="fas fa-list-check" style={{ color: '#0078D4', marginRight: 6 }} />
+                ตารางยอดจำหน่ายสินค้าทั้งหมด
+              </div>
+              <button
+                type="button"
+                onClick={() => { setReportType('fb'); setReportOpen(true) }}
+                style={{
+                  padding: '6px 14px',
+                  borderRadius: 8,
+                  background: 'linear-gradient(135deg, #10B981 0%, #059669 100%)',
+                  color: '#FFFFFF',
+                  border: 'none',
+                  fontSize: 12,
+                  fontWeight: 800,
+                  cursor: 'pointer',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 6,
+                  boxShadow: '0 2px 6px rgba(16, 185, 129, 0.25)',
+                  transition: 'all 0.15s ease'
+                }}
+              >
+                <i className="fas fa-file-excel" />
+                <span>Export F&B CSV</span>
+              </button>
             </div>
 
             <div style={{ overflowX: 'auto' }}>
@@ -4268,14 +4435,17 @@ function DashboardTab({ allGames = [], members = [], onGoTab }) {
               border: '1px solid #E2E8F0',
             }}
           >
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 20 }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 16 }}>
               <div>
                 <h3 style={{ margin: 0, fontSize: 18, fontWeight: 900, color: '#0F172A' }}>
-                  <i className="fas fa-file-excel" style={{ color: '#10B981', marginRight: 10 }} />
-                  Export Accounting Report
+                  <i className={reportType === 'accounting' ? "fas fa-file-excel" : "fas fa-utensils"} style={{ color: reportType === 'accounting' ? '#10B981' : '#F59E0B', marginRight: 10 }} />
+                  {reportType === 'accounting' ? 'Export Accounting Report' : 'Export Food & Beverage (F&B)'}
                 </h3>
                 <p style={{ margin: '4px 0 0', fontSize: 12, color: '#64748B' }}>
-                  ดาวน์โหลดไฟล์ CSV 21 คอลัมน์ ตามรูปแบบสมุดบัญชีร้าน (ตรงกับ Google Sheets Template)
+                  {reportType === 'accounting'
+                    ? 'ดาวน์โหลดไฟล์ CSV 21 คอลัมน์ ตามรูปแบบสมุดบัญชีร้าน (ตรงกับ Google Sheets Template)'
+                    : 'ดาวน์โหลดรายงานยอดขายอาหาร เครื่องดื่ม และของทานเล่น'
+                  }
                 </p>
               </div>
               <button
@@ -4286,6 +4456,107 @@ function DashboardTab({ allGames = [], members = [], onGoTab }) {
                 <i className="fas fa-times" />
               </button>
             </div>
+
+            {/* Report Type Toggle: Accounting vs F&B */}
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, marginBottom: 14 }}>
+              <button
+                type="button"
+                onClick={() => setReportType('accounting')}
+                style={{
+                  padding: '9px 12px',
+                  borderRadius: 10,
+                  border: reportType === 'accounting' ? '2px solid #0078D4' : '1px solid #E2E8F0',
+                  background: reportType === 'accounting' ? '#EFF6FF' : '#FFFFFF',
+                  color: reportType === 'accounting' ? '#0078D4' : '#64748B',
+                  fontWeight: 800,
+                  fontSize: 12,
+                  cursor: 'pointer',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 6,
+                  transition: 'all 0.15s ease'
+                }}
+              >
+                <i className="fas fa-book-journal-whills" />
+                <span>รายงานบัญชี (21 คอลัมน์)</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setReportType('fb')}
+                style={{
+                  padding: '9px 12px',
+                  borderRadius: 10,
+                  border: reportType === 'fb' ? '2px solid #10B981' : '1px solid #E2E8F0',
+                  background: reportType === 'fb' ? '#ECFDF5' : '#FFFFFF',
+                  color: reportType === 'fb' ? '#059669' : '#64748B',
+                  fontWeight: 800,
+                  fontSize: 12,
+                  cursor: 'pointer',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 6,
+                  transition: 'all 0.15s ease'
+                }}
+              >
+                <i className="fas fa-burger" />
+                <span>รายงานอาหาร (F&B)</span>
+              </button>
+            </div>
+
+            {/* F&B Sub-mode Toggle (Summary vs Detailed) */}
+            {reportType === 'fb' && (
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6, marginBottom: 14, background: '#F8FAFC', padding: 4, borderRadius: 10, border: '1px solid #E2E8F0' }}>
+                <button
+                  type="button"
+                  onClick={() => setFbExportMode('summary')}
+                  style={{
+                    padding: '7px 10px',
+                    borderRadius: 7,
+                    border: 'none',
+                    fontSize: 11.5,
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                    background: fbExportMode === 'summary' ? '#FFFFFF' : 'transparent',
+                    color: fbExportMode === 'summary' ? '#0F172A' : '#64748B',
+                    boxShadow: fbExportMode === 'summary' ? '0 1px 4px rgba(0,0,0,0.08)' : 'none',
+                    transition: 'all 0.15s ease',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: 5
+                  }}
+                >
+                  <i className="fas fa-chart-pie" style={{ color: '#10B981' }} />
+                  <span>สรุปยอดตามเมนู</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setFbExportMode('detailed')}
+                  style={{
+                    padding: '7px 10px',
+                    borderRadius: 7,
+                    border: 'none',
+                    fontSize: 11.5,
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                    background: fbExportMode === 'detailed' ? '#FFFFFF' : 'transparent',
+                    color: fbExportMode === 'detailed' ? '#0F172A' : '#64748B',
+                    boxShadow: fbExportMode === 'detailed' ? '0 1px 4px rgba(0,0,0,0.08)' : 'none',
+                    transition: 'all 0.15s ease',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: 5
+                  }}
+                >
+                  <i className="fas fa-list-ol" style={{ color: '#0078D4' }} />
+                  <span>รายการสั่งซื้อละเอียด</span>
+                </button>
+              </div>
+            )}
 
             {/* Scope Selection */}
             <div style={{ display: 'flex', gap: 6, marginBottom: 16, background: '#F1F5F9', padding: 4, borderRadius: 10 }}>
@@ -4376,8 +4647,16 @@ function DashboardTab({ allGames = [], members = [], onGoTab }) {
             )}
 
             <div style={{ background: '#F8FAFC', borderRadius: 10, padding: '12px 14px', marginBottom: 20, border: '1px solid #E2E8F0', fontSize: 11.5, color: '#64748B', lineHeight: 1.6 }}>
-              <i className="fas fa-info-circle" style={{ marginRight: 6, color: '#0078D4' }} />
-              รูปแบบ 21 คอลัมน์: #, DATE, TIME, DM, NPC, ROOM, GAMES, จำนวนผู้เล่น, มัดจำรอบแรก, เก็บหน้าแคชเชียร์, ส่วนลดหน้าแคชเชียร์, ส่วนลดเล่นฟรี, ชื่อ, ส่วนลด, โปรโมชัน, ชื่อโปรโมชัน, ส่วนลด, ส่วนลด Voucher, โค้ด Voucher, ส่วนลด, รวมเงินได้
+              <i className="fas fa-info-circle" style={{ marginRight: 6, color: reportType === 'accounting' ? '#0078D4' : '#10B981' }} />
+              {reportType === 'accounting' && (
+                <span>รูปแบบ 21 คอลัมน์: #, DATE, TIME, DM, NPC, ROOM, GAMES, จำนวนผู้เล่น, มัดจำรอบแรก, เก็บหน้าแคชเชียร์, ส่วนลดหน้าแคชเชียร์, ส่วนลดเล่นฟรี, ชื่อ, ส่วนลด, โปรโมชัน, ชื่อโปรโมชัน, ส่วนลด, ส่วนลด Voucher, โค้ด Voucher, ส่วนลด, รวมเงินได้</span>
+              )}
+              {reportType === 'fb' && fbExportMode === 'summary' && (
+                <span>รูปแบบสรุปตามเมนู: อันดับ, ชื่อเมนู, ราคาต่อหน่วย, จำนวนที่ขายได้, ยอดขายรวม, สัดส่วนยอด F&B (%) พร้อมแถวรวมยอดทั้งหมด</span>
+              )}
+              {reportType === 'fb' && fbExportMode === 'detailed' && (
+                <span>รูปแบบละเอียด: วันที่, เวลา, ห้อง, เกม, DM, ชื่อเมนู, ท็อปปิ้ง / Addons, จำนวน, ราคาต่อหน่วย, ยอดรวม, สั่งโดย, โน้ต</span>
+              )}
             </div>
 
             <button
@@ -4388,7 +4667,9 @@ function DashboardTab({ allGames = [], members = [], onGoTab }) {
                 width: '100%',
                 padding: '13px',
                 borderRadius: 10,
-                background: 'linear-gradient(135deg, #0078D4 0%, #0284C7 100%)',
+                background: reportType === 'accounting'
+                  ? 'linear-gradient(135deg, #0078D4 0%, #0284C7 100%)'
+                  : 'linear-gradient(135deg, #10B981 0%, #059669 100%)',
                 color: '#FFFFFF',
                 border: 'none',
                 cursor: reportLoading ? 'not-allowed' : 'pointer',
@@ -4410,12 +4691,25 @@ function DashboardTab({ allGames = [], members = [], onGoTab }) {
                 <>
                   <i className="fas fa-download" />
                   <span>
-                    {reportScope === 'month'
-                      ? `ดาวน์โหลด ${MONTHS_TH[reportMonth]} ${reportYear}`
-                      : reportScope === 'slicer'
-                        ? `ดาวน์โหลดตามตัวกรอง (${filteredPayments.length} รายการ)`
-                        : 'ดาวน์โหลดข้อมูลทั้งหมด'
-                    }
+                    {reportType === 'accounting' ? (
+                      reportScope === 'month'
+                        ? `ดาวน์โหลดรายงานบัญชี ${MONTHS_TH[reportMonth]} ${reportYear}`
+                        : reportScope === 'slicer'
+                          ? `ดาวน์โหลดรายงานบัญชีตามตัวกรอง (${filteredPayments.length} รายการ)`
+                          : 'ดาวน์โหลดรายงานบัญชีทั้งหมด'
+                    ) : fbExportMode === 'summary' ? (
+                      reportScope === 'month'
+                        ? `ดาวน์โหลดสรุป F&B ${MONTHS_TH[reportMonth]} ${reportYear}`
+                        : reportScope === 'slicer'
+                          ? `ดาวน์โหลดสรุป F&B ตามตัวกรอง`
+                          : 'ดาวน์โหลดสรุป F&B ทั้งหมด'
+                    ) : (
+                      reportScope === 'month'
+                        ? `ดาวน์โหลดรายการละเอียด F&B ${MONTHS_TH[reportMonth]} ${reportYear}`
+                        : reportScope === 'slicer'
+                          ? `ดาวน์โหลดรายการละเอียด F&B ตามตัวกรอง`
+                          : 'ดาวน์โหลดรายการละเอียด F&B ทั้งหมด'
+                    )}
                   </span>
                 </>
               )}
